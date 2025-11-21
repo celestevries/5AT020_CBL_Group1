@@ -17,7 +17,7 @@ class EnvPMSM(gym.Env):
         self.p      = sys_params["p"]               # Number of pole pairs
         self.torque_max = sys_params["torque_max"]  # Maximum torque [Nm]
         
-        # Maximum amount of simulation steps
+        # Maximum amount of simulation steps ds
         self.max_steps = sys_params["sim_steps"]
         
         # Maximum voltage [V]
