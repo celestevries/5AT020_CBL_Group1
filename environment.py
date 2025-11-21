@@ -3,6 +3,7 @@ import gymnasium as gym
 import numpy as np
 import scipy.signal as signal
 
+
 class EnvPMSM(gym.Env):
     def __init__(self, sys_params, meas_noise = False, render_mode = None):
         # System parameters
@@ -14,7 +15,7 @@ class EnvPMSM(gym.Env):
         self.we     = sys_params["we"]              # Nominal speed [rad/s]
         self.vdc    = sys_params["vdc"]             # DC bus voltage [V]
         
-        # Maximum amount of simulation steps
+        # Maximum amount of simulation steps ds
         self.max_steps = sys_params["sim_steps"]
         
         # Maximum voltage [V]
