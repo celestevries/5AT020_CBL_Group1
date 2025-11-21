@@ -197,3 +197,4 @@ class EnvPMSM(gym.Env):
         # Electromagnetic torque equation for PMSM :)
         torque = (3/2) * self.p * (self.lambda_PM * iq + (self.ld - self.lq) * id * iq)
         return torque
+    
