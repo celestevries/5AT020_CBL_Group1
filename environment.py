@@ -3,7 +3,6 @@ import gymnasium as gym
 import numpy as np
 import scipy.signal as signal
 
-
 class EnvPMSM(gym.Env):
     def __init__(self, sys_params, meas_noise = False, render_mode = None):
         # System parameters
