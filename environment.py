@@ -118,7 +118,7 @@ class EnvPMSM(gym.Env):
         
         reward = -(e_id + e_iq)
 
-        # Torque reward function :)
+            # Torque reward function :)
         self.torque = self.__calculate_torque(self.id + e, self.iq + e)
         torque_norm = self.torque / self.torque_max
         torque_ref_norm = self.torque_ref / self.torque_max
@@ -126,7 +126,7 @@ class EnvPMSM(gym.Env):
 
         R_tracking = -e_torque
 
-        # MTPA reward function :)
+            # MTPA reward function :)
         I_dq = np.sqrt((self.id + e)**2 + (self.iq + e)**2)
         I_dq_norm = I_dq / self.i_max
         R_MTPA = -I_dq_norm
