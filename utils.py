@@ -287,7 +287,7 @@ def run_simulation(envs, controller, controller_type, metrics, figsize, sim_step
                 action = action_norm.flatten() * base_env.vdq_max
 
             if controller_type == "PI":
-                controller_inputs = {"reference": reference, "measured": state}
+                controller_inputs = {"reference": reference, "measured": state} # Group1: For now state should be state[:2]
                 action, comp_time_ms = metrics.computation_time(controller.control, controller_inputs)
                 # action = controller.control(reference, state)
                 action += decouple(env=base_env)
@@ -297,7 +297,7 @@ def run_simulation(envs, controller, controller_type, metrics, figsize, sim_step
                 state = state_norm * base_env.i_max
 
             elif controller_type == "MPC":
-                controller_inputs = {"x": state, "y": state, "yref": reference}
+                controller_inputs = {"x": state, "y": state, "yref": reference} # Group1: For now state should be state[:2]
                 action, comp_time_ms = metrics.computation_time(controller.compute_input, controller_inputs)
                 # action = controller.compute_input(x=state, y=state, yref=reference)
                 action_norm = action / base_env.vdq_max
