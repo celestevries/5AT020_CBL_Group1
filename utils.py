@@ -13,6 +13,9 @@ columns = pd.MultiIndex.from_tuples([
             ("", "Control energy"),
             ("Settling time [ms]", "Id"),
             ("Settling time [ms]", "Iq"),
+            ("Torque", "Error [Nm]"),       # 新增
+            ("Torque", "Settling [ms]"),    # 新增
+            ("Torque", "Overshoot [%]"),    # 新增
             ("Overshoot [%]", "Id"),
             ("Overshoot [%]", "Iq "),
             ("Undershoot [%]", "Id"),
@@ -173,15 +176,14 @@ def plot_results(subplot, env, time, computation_time_ms, id_history, iq_history
     fignum = [1 + col_index + r * cols for r in range(rows)]
 
     plt.subplot(rows, cols, fignum[0])
-    plt.plot(time*1000, id_history, label='id')
-    plt.plot(time*1000, np.ones_like(time)*env.id_ref, '--', label='id_ref')
-    plt.plot(time*1000, iq_history, label='iq')
-    plt.plot(time*1000, np.ones_like(time)*env.iq_ref, '--', label='iq_ref')
+    plt.plot(time*1000, torque_history, label='torque') # 绘制实际转矩
+    # 假设参考转矩是恒定的，从 env 获取。如果是变化的，需要传入 torque_ref_history
+    plt.plot(time*1000, np.ones_like(time)*env.torque_ref, '--', label='torque_ref') 
     plt.grid(True)
     plt.legend()
     plt.xlabel('Time [ms]')
-    plt.ylabel('Current [A]')
-    plt.title('Current dynamic behaviour')
+    plt.ylabel('Torque [Nm]')
+    plt.title('Torque Tracking') # 标题改为转矩跟踪
     
     plt.subplot(rows, cols, fignum[1])
     plt.plot(time*1000, vd_history, label='vd')
@@ -245,7 +247,8 @@ def run_simulation(envs, controller, controller_type, metrics, figsize, sim_step
         iq_history = np.zeros(sim_steps)
         vd_history = np.zeros(sim_steps)
         vq_history = np.zeros(sim_steps)
-        
+        torque_history = np.zeros(sim_steps) # 新增：初始化转矩历史数组
+
         # Run simulation
         if controller_type == "SB3":
             state_norm = env.reset()
@@ -287,7 +290,7 @@ def run_simulation(envs, controller, controller_type, metrics, figsize, sim_step
                 action = action_norm.flatten() * base_env.vdq_max
 
             if controller_type == "PI":
-                controller_inputs = {"reference": reference, "measured": state} # Group1: For now state should be state[:2]
+                controller_inputs = {"reference": reference, "measured": state[:2]}
                 action, comp_time_ms = metrics.computation_time(controller.control, controller_inputs)
                 # action = controller.control(reference, state)
                 action += decouple(env=base_env)
@@ -297,7 +300,7 @@ def run_simulation(envs, controller, controller_type, metrics, figsize, sim_step
                 state = state_norm * base_env.i_max
 
             elif controller_type == "MPC":
-                controller_inputs = {"x": state, "y": state, "yref": reference} # Group1: For now state should be state[:2]
+                controller_inputs = {"x": state, "y": state, "yref": reference}
                 action, comp_time_ms = metrics.computation_time(controller.compute_input, controller_inputs)
                 # action = controller.compute_input(x=state, y=state, yref=reference)
                 action_norm = action / base_env.vdq_max
@@ -311,6 +314,7 @@ def run_simulation(envs, controller, controller_type, metrics, figsize, sim_step
             iq_history[step] = state[1]
             vd_history[step] = action[0]
             vq_history[step] = action[1]
+            torque_history[step] = 1.5 * base_env.p * (base_env.lambda_PM * state[1] + (base_env.ld - base_env.lq) * state[0] * state[1])
 
             if controller_type != "SB3":
                 done = terminated or truncated
@@ -321,7 +325,7 @@ def run_simulation(envs, controller, controller_type, metrics, figsize, sim_step
             step += 1
         
         if plot:
-            plot_results((3,len(envs),idx), base_env, time, computation_time_ms, id_history, iq_history, vd_history, vq_history)
+            plot_results((3,len(envs),idx), base_env, time, computation_time_ms, id_history, iq_history, vd_history, vq_history, torque_history)
 
         idq = np.array([id_history, iq_history])
         vdq = np.array([vd_history, vq_history])
@@ -344,6 +348,11 @@ def run_simulation(envs, controller, controller_type, metrics, figsize, sim_step
             error, 
             sse, 
             control_energy, 
+            # --- New Torque Metrics ---
+            torque_error,
+            torque_settling_ms,
+            torque_overshoot,
+            # --------------------------
             *settling_time_ms, 
             *overshoot, 
             *undershoot, 

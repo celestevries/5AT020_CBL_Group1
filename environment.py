@@ -13,18 +13,9 @@ class EnvPMSM(gym.Env):
         self.lambda_PM = sys_params["lambda_PM"]    # Flux-linkage due to permanent magnets [Wb]
         self.we     = sys_params["we"]              # Nominal speed [rad/s]
         self.vdc    = sys_params["vdc"]             # DC bus voltage [V]
-
-
-
-
-            # Added system parameters :)
-        self.p      = sys_params["p"]               # Number of pole pairs
+        self.p      = sys_params["p"]               # Number of pole pairs [cite: 1901]
         self.torque_max = sys_params["torque_max"]  # Maximum torque [Nm]
-
-
-
-
-        # Maximum amount of simulation steps ds
+        # Maximum amount of simulation steps
         self.max_steps = sys_params["sim_steps"]
         
         # Maximum voltage [V]
@@ -36,9 +27,7 @@ class EnvPMSM(gym.Env):
         # Reference values
         self.id_ref = sys_params["id_ref"]
         self.iq_ref = sys_params["iq_ref"]
-            # Added torque reference :)
         self.torque_ref = sys_params["torque_ref"]
-
 
         # Initial values
         self.id0 = 0
@@ -65,8 +54,7 @@ class EnvPMSM(gym.Env):
         # Observations
         self.min_id,     self.max_id     = [-1.0, 1.0]
         self.min_iq,     self.max_iq     = [-1.0, 1.0]
-            # Added torque observation limits :)
-        self.min_torque, self.max_torque = [-1.0, 1.0] # Normalized torque limits
+        self.min_torque, self.max_torque = [-1.0, 1.0]
 
         self.low_observations = np.array(
             [self.min_id, self.min_iq, self.min_torque], dtype=np.float32
@@ -85,6 +73,12 @@ class EnvPMSM(gym.Env):
         self.observation_space = spaces.Box(
             low=self.low_observations, high=self.high_observations, dtype=np.float32
         )
+    
+    def __calculate_torque(self, id, iq):
+        # Torque equation: (3/2) * p * (lambda_pm * iq + (Ld - Lq) * id * iq)
+        # 注意：这里 id, iq 是实际物理值，不是归一化值
+        torque = (1.5) * self.p * (self.lambda_PM * iq + (self.ld - self.lq) * id * iq) 
+        return torque
 
     def step(self, action: np.ndarray):
         # Measurement noise
@@ -110,8 +104,10 @@ class EnvPMSM(gym.Env):
         # Normalize observation
         id_next_norm = id_next / self.i_max
         iq_next_norm = iq_next / self.i_max
+        torque_next = self.__calculate_torque(id_next + e, iq_next + e)
+        torque_next_norm = torque_next / self.torque_max
         # Observation: [id, iq]
-        obs = np.array([id_next_norm + e, iq_next_norm + e], dtype=np.float32)
+        obs = np.array([id_next_norm + e, iq_next_norm + e, torque_next_norm], dtype=np.float32)
 
         terminated = True if self.steps == self.max_steps - 1 else False
 
@@ -122,37 +118,17 @@ class EnvPMSM(gym.Env):
         iq_ref_norm = self.iq_ref / self.i_max
         e_id = np.abs(id_norm - id_ref_norm)
         e_iq = np.abs(iq_norm - iq_ref_norm)
-        
-        reward = -(e_id + e_iq)
-
-
-
-
-            # Torque reward function :)
-        self.torque = self.__calculate_torque(self.id + e, self.iq + e)
-        torque_norm = self.torque / self.torque_max
         torque_ref_norm = self.torque_ref / self.torque_max
-        e_torque = np.abs(torque_norm - torque_ref_norm)
-
-        R_tracking = -e_torque
-
-            # MTPA reward function :)
-        I_dq = np.sqrt((self.id + e)**2 + (self.iq + e)**2)
-        I_dq_norm = I_dq / self.i_max
-        R_MTPA = -I_dq_norm
-
-        # Total reward :)
-        alpha =  0 # Weighting factor for MTPA :)
-        reward = R_tracking + alpha*R_MTPA
-
-
-
-
+        error_torque = np.abs(torque_next_norm - torque_ref_norm)
+        R_tracking = -error_torque  # Domain: [-2, 0] (approx)
+        current_magnitude_norm = np.sqrt((id_next_norm + e)**2 + (iq_next_norm + e)**2)
+        R_MTPA = -current_magnitude_norm # Domain: [-sqrt(2), 0]
+        alpha = 0.1 
+        reward = R_tracking + alpha * R_MTPA
 
         # Update states
         self.id = id_next
         self.iq = iq_next
-
         
         # Increase simulations steps
         self.steps += 1
@@ -171,8 +147,10 @@ class EnvPMSM(gym.Env):
         # Store idq
         self.id = self.i_max * id_norm
         self.iq = self.i_max * iq_norm
+        torque_init = self.__calculate_torque(self.id, self.iq)
+        torque_init_norm = torque_init / self.torque_max
 
-        obs = np.array([id_norm, iq_norm], dtype=np.float32)
+        obs = np.array([id_norm, iq_norm, torque_init_norm], dtype=np.float32)
 
         return obs, {}
     
@@ -202,9 +180,3 @@ class EnvPMSM(gym.Env):
         self.bd = bdw[:,:b.shape[1]]
         self.wd = bdw[:,b.shape[1]:].squeeze()
         self.cd = cd
-
-    def __calculate_torque(self, id, iq):
-        # Electromagnetic torque equation for PMSM :)
-        torque = (3/2) * self.p * (self.lambda_PM * iq + (self.ld - self.lq) * id * iq)
-        return torque
-    
