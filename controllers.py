@@ -120,31 +120,46 @@ class MPCController:
         self.u_old = u;
 
         return u.flatten()
-    
+
 class PIController:
     def __init__(self, Kp, Ki, Ts, umax):
-        self.Kp = Kp                # Proportional gain
-        self.Ki = Ki                # Integral gain
-        self.Ts = Ts                # Sampling time [s]
-        self.umax = umax            # Maximum input [V]
-        self.error_sum = np.zeros(2)    # Initialization of error accumulation
-        
-    def reset(self):
-        # Reset error accumulation
-        self.error_sum = np.zeros(2)
-        
-    def control(self, reference, measured):
-        # Define error
-        error = reference - measured
+        self.Kp = Kp
+        self.Ki = Ki
+        self.Ts = Ts
+        self.umax = umax
+        # lazy init so accumulator matches reference shape
+        self.error_sum = None
 
-        # Define error accumulation
+    def reset(self):
+        self.error_sum = None
+
+    def control(self, reference, measured):
+        import numpy as np
+        ref = np.asarray(reference).flatten()
+        meas = np.asarray(measured).flatten()
+
+        # Align sizes: prefer d/q (2) if one of them is length 2,
+        # otherwise use the minimum common length to avoid broadcasting errors.
+        if ref.size != meas.size:
+            if ref.size == 2 or meas.size == 2:
+                size = 2
+            else:
+                size = min(ref.size, meas.size)
+            ref = ref[:size]
+            meas = meas[:size]
+
+        error = ref - meas
+
+        # lazy init / resize accumulator to match error shape
+        if self.error_sum is None or np.asarray(self.error_sum).shape != error.shape:
+            self.error_sum = np.zeros_like(error, dtype=float)
+
+        # integrate
         self.error_sum += error * self.Ts
-        
-        # Compute action "u"
-        # u = Kp*e + Ki*Ts*Σe
+
+        # PI output
         u = self.Kp * error + self.Ki * self.error_sum
-        
-        # Limit action
+
+        # saturate
         u = np.clip(u, -self.umax, self.umax)
-        
         return u
