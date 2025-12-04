@@ -361,7 +361,7 @@ class Logger:
         
         # Logger settings
         self.log_interval = 100  # Print logs every log_interval timesteps
-        self.window = 20         # Use this many items from recent logs
+        self.window = 5         # Use this many items from recent logs
         self.fig, self.ax = plt.subplots()
         self.line, = self.ax.plot([], [], "o-")   # persistent line
 
