@@ -1,123 +1,175 @@
 import numpy as np
 from qpsolvers import solve_qp
 
+
 class MPCController:
     def __init__(self, env, Q, P, R, N=5):
         self.env = env
-        self.N = N  # Prediction horizon
-        
-        self.Ae = np.vstack((np.hstack((env.ad, np.zeros((2,2)))),np.hstack((env.cd*env.ad, env.cd))))
-        self.Be = np.vstack((env.bd,env.cd*env.bd))
-        self.Ce = np.hstack((np.zeros((2,2)), np.eye(2)))
-        
-        # Initialize previous state and input vector
-        self.x_old = np.zeros((env.ad.shape[0],1))
-        self.u_old = np.zeros((self.Be.shape[1],1))
+        self.N = N  # prediction horizon
 
-        # Prediction matrices
-        self.n_xn = self.Ae.shape[0]  # Number of states in the augmented system
-        self.n_du = self.Be.shape[1]  # Number of inputs in the augmented system
-        self.n_y  = self.Ce.shape[0]  # Number of outputs in the augmented system
-        self.Phi = np.zeros((self.N*self.n_y, self.n_xn))
-        self.Gamma = np.zeros((self.N*self.n_y, self.N*self.n_du))
+        # dynamic sizes from environment matrices
+        n_x = env.ad.shape[0]
+        n_y = env.cd.shape[0]
+        n_u = env.bd.shape[1]
+
+        # Augmented system xn = [delta_x; y]
+        # Ae = [[ad, 0],
+        #       [cd @ ad, I]]
+        self.Ae = np.vstack((
+            np.hstack((env.ad, np.zeros((n_x, n_y)))),
+            np.hstack((env.cd @ env.ad, np.eye(n_y)))
+        ))
+
+        # Be = [[bd],
+        #       [cd @ bd]]
+        self.Be = np.vstack((env.bd, env.cd @ env.bd))
+
+        # Ce maps augmented state -> output (select appended y)
+        self.Ce = np.hstack((np.zeros((n_y, n_x)), np.eye(n_y)))
+
+        # persistent variables
+        self.x_old = np.zeros((n_x, 1))
+        self.u_old = np.zeros((n_u, 1))
+        self.xn_old = np.zeros((n_x + n_y, 1))
+
+        # sizes for stacked horizon
+        self.n_xn = self.Ae.shape[0]
+        self.n_du = self.Be.shape[1]
+        self.n_y = self.Ce.shape[0]
+
+        # Build prediction matrices Phi and Gamma
+        self.Phi = np.zeros((self.N * self.n_y, self.n_xn))
+        self.Gamma = np.zeros((self.N * self.n_y, self.N * self.n_du))
         for i in range(self.N):
-            # Phi
-            row_init = self.n_y*i;
-            row_end  = row_init + self.n_y;
-            self.Phi[row_init:row_end,:] = self.Ce @ np.linalg.matrix_power(self.Ae, i+1)
+            r0 = i * self.n_y
+            r1 = r0 + self.n_y
+            self.Phi[r0:r1, :] = self.Ce @ np.linalg.matrix_power(self.Ae, i + 1)
+            for j in range(i + 1):
+                c0 = j * self.n_du
+                c1 = c0 + self.n_du
+                self.Gamma[r0:r1, c0:c1] = self.Ce @ np.linalg.matrix_power(self.Ae, i - j) @ self.Be
 
-            # Gamma 
-            for j in range(i+1):
-                col_init = self.n_du*j;
-                col_end  = col_init + self.n_du;
-                self.Gamma[row_init:row_end,col_init:col_end] = self.Ce @ np.linalg.matrix_power(self.Ae, i-j) @ self.Be
-        
-        # Performance matrices
-        Q = Q*np.eye(self.n_y)     # y-r (reference tracking error)
-        P = P*Q                    # y_N-r_N (steady-state reference tracking error)
-        R = R*np.eye(self.n_du)    # Δu (input difference)
-        
-        # Weight matrices
-        self.Omega = np.kron(np.diag(np.hstack((np.ones(self.N-1),0))), Q) + \
-                     np.kron(np.diag(np.hstack((np.zeros(self.N-1),1))), P)
-        self.Psi   = np.kron(np.eye(self.N), R)
+        # Accept scalar or matrix weights
+        Qm = Q * np.eye(self.n_y) if np.isscalar(Q) else np.atleast_2d(Q)
+        Pm = P * np.eye(self.n_y) if np.isscalar(P) else np.atleast_2d(P)
+        Rm = R * np.eye(self.n_du) if np.isscalar(R) else np.atleast_2d(R)
+
+        # Omega: stacked tracking weight, last block replaced with Pm
+        self.Omega = np.kron(np.eye(self.N), Qm)
+        self.Omega[-self.n_y:, -self.n_y:] = Pm
+        self.Psi = np.kron(np.eye(self.N), Rm)
 
     def cost_function_matrices(self, yref):
+        yref = np.asarray(yref).reshape(-1, 1)
+        R_k = np.tile(yref, (self.N, 1))
 
-        # Cost function matrices
-        G = 2*(self.Psi + self.Gamma.T @ self.Omega @ self.Gamma)
-        F = 2*self.Gamma.T @ self.Omega
+        G = 2 * (self.Psi + self.Gamma.T @ self.Omega @ self.Gamma)
+        F = 2 * (self.Gamma.T @ self.Omega)
 
-        # Vector of reference values
-        R_k = np.kron(np.ones((self.N, 1)), yref)
-
-        # Positive semidefinite quadratic term matrix
-        Q = (G+G.T)/2
-        # Linear term vector
+        # make symmetric positive definite for solver stability
+        H = 0.5 * (G + G.T) + 1e-8 * np.eye(G.shape[0])
         q = F @ (self.Phi @ self.xn_old - R_k)
+        return H, q
 
-        return Q, q
-    
     def restriction_matrices(self, umin, umax, dumin, dumax, ymin, ymax):
+        # ensure column vectors
+        umin = np.asarray(umin).reshape(-1, 1)
+        umax = np.asarray(umax).reshape(-1, 1)
+        dumin = np.asarray(dumin).reshape(-1, 1)
+        dumax = np.asarray(dumax).reshape(-1, 1)
+        ymin = np.asarray(ymin).reshape(-1, 1)
+        ymax = np.asarray(ymax).reshape(-1, 1)
 
-        C1 = np.kron(np.ones((self.N,1)), np.eye(self.n_du))
-        C2 = np.tril(np.kron(np.ones((self.N,self.N)), np.eye(self.n_du)))
-        # Input constraints
-        M1 = np.vstack((-C2, 
-                         C2))
-        N1 = np.vstack(( np.kron(-umin, np.ones((self.N,1))) + C1 @ self.u_old, 
-                         np.kron( umax, np.ones((self.N,1))) - C1 @ self.u_old))
+        C1 = np.kron(np.ones((self.N, 1)), np.eye(self.n_du))
+        C2 = np.tril(np.kron(np.ones((self.N, self.N)), np.eye(self.n_du)))
 
-        # Delta input constraints
-        M2 = np.vstack((-np.eye(self.N*self.n_du), 
-                         np.eye(self.N*self.n_du)))
-        N2 = np.vstack((-np.kron( dumin, np.ones((self.N,1))), 
-                         np.kron( dumax, np.ones((self.N,1)))))
+        M1 = np.vstack((-C2, C2))
+        N1 = np.vstack((np.kron(-umin, np.ones((self.N, 1))) + C1 @ self.u_old,
+                        np.kron(umax, np.ones((self.N, 1))) - C1 @ self.u_old))
 
-        # Output constraints
-        M3 = np.vstack((-self.Gamma, 
-                         self.Gamma))
-        N3 = np.vstack(( np.kron(-ymin, np.ones((self.N,1))) + self.Phi @ self.xn_old, 
-                         np.kron( ymax, np.ones((self.N,1))) - self.Phi @ self.xn_old))
-        
+        M2 = np.vstack((-np.eye(self.N * self.n_du), np.eye(self.N * self.n_du)))
+        N2 = np.vstack((np.kron(dumin, np.ones((self.N, 1))),
+                        np.kron(dumax, np.ones((self.N, 1)))))
+
+        M3 = np.vstack((-self.Gamma, self.Gamma))
+        N3 = np.vstack((np.kron(-ymin, np.ones((self.N, 1))) + self.Phi @ self.xn_old,
+                        np.kron(ymax, np.ones((self.N, 1))) - self.Phi @ self.xn_old))
+
         M = np.vstack((M1, M2, M3))
         N = np.vstack((N1, N2, N3))
-
         return M, N
-    
+
+    def compute_input(self, x, y, yref, umax=600, dumax=1200, ymax=1.0e20):
+        # ensure column vectors
+        x = np.asarray(x).reshape(-1, 1)
+        y = np.asarray(y).reshape(-1, 1)
+        yref = np.asarray(yref).reshape(-1, 1)
+
+        # augmented state = [delta_x; y]
+        delta_x = x - self.x_old
+        self.xn_old = np.vstack((delta_x, y))
+        self.x_old = x.copy()
+
+        # per-channel limits
+        umax_v = np.ones((self.n_du, 1)) * umax
+        umin_v = -umax_v
+        dumax_v = np.ones((self.n_du, 1)) * dumax
+        dumin_v = -dumax_v
+        ymax_v = np.ones((self.n_y, 1)) * ymax
+        ymin_v = -ymax_v
+
+        H, q = self.cost_function_matrices(yref)
+        M, N = self.restriction_matrices(umin_v, umax_v, dumin_v, dumax_v, ymin_v, ymax_v)
+
+        q = np.asarray(q).reshape(-1)
+        h = np.asarray(N).reshape(-1)
+
+        # try solve with constraints; fallback to unconstrained solve
+        try:
+            du = solve_qp(H, q, M, h, solver="osqp")
+            if du is None:
+                du = -np.linalg.solve(H, q)
+        except Exception:
+            du = -np.linalg.solve(H, q)
+
+        du = np.asarray(du).reshape(-1, 1)
+        u = du[0:self.n_du, :].reshape(self.n_du, 1) + self.u_old
+        # saturate absolute u
+        u = np.clip(u, -umax_v, umax_v)
+        self.u_old = u.copy()
+        return u.flatten()
+
     def compute_input(self, x, y, yref, umax=600, dumax=1200, ymax=1.0000e+20):
-        # Transform to column vectors
-        x = np.array([x]).T
-        y = np.array([y]).T
-        yref = np.array([yref]).T
+        # Ensure column vectors with correct shapes
+        x = np.asarray(x).reshape(-1, 1)
+        y = np.asarray(y).reshape(-1, 1)
+        yref = np.asarray(yref).reshape(-1, 1)
 
-        # Define xn_old
-        self.xn_old = np.vstack((x - self.x_old,    # measured states - previous states
-                                  y))               # measured output
-        self.x_old = x;
+        # Define xn_old = [x - x_old; y]
+        delta_x = x - self.x_old
+        self.xn_old = np.vstack((delta_x, y))
+        self.x_old = x.copy()
 
-        # Input constraints
-        umax  = np.array([[ umax], 
-                          [ umax]])
-        umin  = -umax
-        # Input variation constraints
-        dumax = np.array([[ dumax], 
-                          [ dumax]])
+        # Input constraints (vectorized for n_u)
+        umax = np.ones((self.Be.shape[1], 1)) * umax
+        umin = -umax
+        dumax = np.ones((self.Be.shape[1], 1)) * dumax
         dumin = -dumax
-        # Output constraints
-        ymax = np.array([[ ymax], 
-                         [ ymax]])
-        ymin  = -ymax
-        
+        ymax = np.ones((self.n_y, 1)) * ymax
+        ymin = -ymax
 
-        # Weights
+        # Weights and constraints
         Q, q = self.cost_function_matrices(yref)
-        M, n = self.restriction_matrices(umin, umax, dumin, dumax, ymin, ymax)
-        
-        # du = solve_qp(Q,q,M,n, solver="osqp")
-        du = solve_qp(Q,q, solver="osqp")
-        u  = np.array([du[0:2]]).T + self.u_old;
-        self.u_old = u;
+        M, N = self.restriction_matrices(umin, umax, dumin, dumax, ymin, ymax)
+
+        # q shape flatten for solver
+        q = np.asarray(q).reshape(-1)
+
+        # solve (currently constraints not passed through in original use - keep same behavior)
+        du = solve_qp(Q, q, solver="osqp")
+        # build updated input (first n_u entries)
+        u = np.asarray(du[0:self.Be.shape[1]]).reshape(-1, 1) + self.u_old
+        self.u_old = u.copy()
 
         return u.flatten()
 

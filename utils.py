@@ -19,18 +19,22 @@ columns = pd.MultiIndex.from_tuples([
             ("Computation time [ms]", "Avg")])
 
 class Metrics:
-    def __init__(self, idq_ref, dt, p=4, lambda_PM=0.172312604, ld=0.91e-3, lq=1.17e-3):
-        self.dt = dt                        # Simulation step time [s]
-        self.idq_ref = np.array(idq_ref)    # Reference currents in dq-axis [A]
+    def __init__(self, torque_ref, dt, p=4, lambda_PM=0.172312604, ld=0.91e-3, lq=1.17e-3):
+        """
+        Metrics now takes torque_ref (scalar) instead of idq_ref.
+        torque_ref : scalar value of desired torque [Nm]
+        dt         : simulation timestep [s]
+        p, lambda_PM, ld, lq : motor parameters (kept for torque calc)
+        """
+        self.dt = dt
+        # store torque reference directly
+        self.torque_ref = float(torque_ref)
         self.p = p                          # Number of pole pairs
         self.lambda_PM = lambda_PM          # Flux-linkage [Wb]
         self.ld = ld                        # D-axis inductance [H]
         self.lq = lq                        # Q-axis inductance [H]
         
-        # Calculate reference torque
-        self.torque_ref = (3/2) * p * (lambda_PM * idq_ref[1] + (ld - lq) * idq_ref[0] * idq_ref[1])
-
-        # Function for matrix-vector substraction and division
+        # Function for matrix-vector subtraction and division (unchanged)
         self.mv_sub = lambda matrix, vector: (matrix.transpose() - vector).transpose()
         self.mv_div = lambda matrix, vector: (matrix.transpose() / vector).transpose()
 
@@ -56,8 +60,7 @@ class Metrics:
     
     def control_energy(self, vdq):
         return self.dt * np.sum(vdq**2)
-    
-    # ...existing code...
+
     def settling_time(self, time_vec, signal, stability_threshold=0.05, window_percent=10):
         """
         Estimates settling time from torque (converted from idq currents).
