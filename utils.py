@@ -28,7 +28,7 @@ class Metrics:
         """
         self.dt = dt
         # store torque reference directly
-        self.torque_ref = float(torque_ref)
+        self.torque_ref = torque_ref
         self.p = p                          # Number of pole pairs
         self.lambda_PM = lambda_PM          # Flux-linkage [Wb]
         self.ld = ld                        # D-axis inductance [H]
@@ -159,7 +159,7 @@ def plot_results(subplot, env, time, computation_time_ms, id_history, iq_history
     lq = env.lq
     
     torque_history = (3/2) * p * (lambda_PM * iq_history + (ld - lq) * id_history * iq_history)
-    torque_ref = (3/2) * p * (lambda_PM * env.iq_ref + (ld - lq) * env.id_ref * env.iq_ref)
+    torque_ref = env.torque_ref
 
     plt.subplot(rows, cols, fignum[0])
     plt.plot(time*1000, torque_history, label='Torque', linewidth=2)
